@@ -1,15 +1,16 @@
 import os from "os";
-import { exec } from "child_process";
-import { promisify } from "util";
-import { WindowsBridge } from "../native/windowsBridge.js";
+import {
+  WindowsBridge,
+  type VisibleWindow,
+  type RunningProcessItem,
+  type InstalledAppItem,
+} from "../native/windowsBridge.js";
 import type {
   SystemInfo,
   ScreenInfo,
   MousePosition,
   ActiveWindowInfo,
 } from "../types.js";
-
-const execAsync = promisify(exec);
 
 export class SystemController {
   /**
@@ -53,6 +54,13 @@ export class SystemController {
   }
 
   /**
+   * Enumerates all visible application windows on the desktop.
+   */
+  static async getVisibleWindows(): Promise<VisibleWindow[]> {
+    return await WindowsBridge.getVisibleWindows();
+  }
+
+  /**
    * Checks whether a specific process name is currently running.
    */
   static async isProcessRunning(
@@ -63,14 +71,17 @@ export class SystemController {
     }
 
     const clean = processName.endsWith(".exe") ? processName : `${processName}.exe`;
+    const cleanProc = clean.replace(/\.exe$/i, "");
     try {
-      const { stdout } = await execAsync(`tasklist /FI "IMAGENAME eq ${clean}" /FO CSV /NH`);
-      const lines = stdout.split(/\r?\n/).filter((l) => l.toLowerCase().includes(clean.toLowerCase()));
+      const res = await WindowsBridge.runPowerShell(
+        `@(Get-Process -Name "${cleanProc}" -ErrorAction SilentlyContinue).Count`
+      );
+      const count = parseInt(res.trim(), 10) || 0;
 
       return {
-        isRunning: lines.length > 0,
+        isRunning: count > 0,
         processName: clean,
-        count: lines.length,
+        count,
       };
     } catch {
       return {
@@ -79,6 +90,92 @@ export class SystemController {
         count: 0,
       };
     }
+  }
+
+  /**
+   * Enumerates running background processes (or all/visible processes).
+   */
+  static async getRunningProcesses(
+    filter: "all" | "background" | "visible" = "background"
+  ): Promise<RunningProcessItem[]> {
+    return await WindowsBridge.getRunningProcesses(filter);
+  }
+
+  /**
+   * Discovers installed applications on the Windows system.
+   */
+  static async getInstalledApps(): Promise<InstalledAppItem[]> {
+    return await WindowsBridge.getInstalledApplications();
+  }
+
+  /**
+   * Searches installed applications for a matching application name or publisher.
+   */
+  static async findInstalledApp(query: string): Promise<{
+    found: boolean;
+    query: string;
+    matches: InstalledAppItem[];
+    message: string;
+  }> {
+    const apps = await WindowsBridge.getInstalledApplications();
+    const qLower = query.toLowerCase().trim();
+    const matches = apps.filter((a) => {
+      const name = (a.displayName || a.name || "").toLowerCase();
+      const pub = (a.publisher || "").toLowerCase();
+      return name.includes(qLower) || pub.includes(qLower);
+    });
+
+    if (matches.length > 0) {
+      const best = matches[0];
+      const ver = best.version ? ` (v${best.version})` : "";
+      const pub = best.publisher ? ` by ${best.publisher}` : "";
+      const msg = `Found installed application: ${best.displayName}${ver}${pub} [${best.type}].`;
+      return { found: true, query, matches, message: msg };
+    }
+
+    return {
+      found: false,
+      query,
+      matches: [],
+      message: `No installed application found matching "${query}".`,
+    };
+  }
+
+  /**
+   * Searches running processes for a process name or executable.
+   */
+  static async findProcess(query: string): Promise<{
+    found: boolean;
+    query: string;
+    matches: RunningProcessItem[];
+    message: string;
+  }> {
+    const procs = await WindowsBridge.getRunningProcesses("all");
+    const qLower = query.toLowerCase().trim();
+    const qClean = qLower.replace(/\.exe$/i, "");
+
+    const matches = procs.filter((p) => {
+      const pName = p.name.toLowerCase();
+      const pClean = pName.replace(/\.exe$/i, "");
+      return pClean === qClean || pName === qLower || pClean.includes(qClean);
+    });
+
+    if (matches.length > 0) {
+      const lines = matches.map((m) => {
+        const type = m.hasWindow ? "Visible Window" : "Background";
+        const mem = m.memoryMB ? `, Memory: ${m.memoryMB} MB` : "";
+        return `• ${m.name} (PID: ${m.pid}${mem}) [${type}]`;
+      });
+      const msg = `Found ${matches.length} running process(es) matching "${query}":\n` + lines.join("\n");
+      return { found: true, query, matches, message: msg };
+    }
+
+    return {
+      found: false,
+      query,
+      matches: [],
+      message: `No running process found matching "${query}".`,
+    };
   }
 
   /**
@@ -101,5 +198,41 @@ export class SystemController {
       timestamp: new Date().toISOString(),
       byteSize: Math.round((shot.base64.length * 3) / 4),
     };
+  }
+
+  /**
+   * Opens a web URL in the user's default browser as an independent detached process.
+   */
+  static async openUrl(url: string): Promise<{ success: boolean; error?: string }> {
+    if (!url || typeof url !== "string" || !url.startsWith("http")) {
+      return { success: false, error: "Invalid URL provided." };
+    }
+
+    if (process.env.NODE_ENV === "test") {
+      return { success: true };
+    }
+
+    try {
+      // Primary: WindowsBridge.runPowerShell with Start-Process
+      const script = `$url = ${JSON.stringify(url)}; Start-Process $url;`;
+      await WindowsBridge.runPowerShell(script);
+      return { success: true };
+    } catch (psErr: any) {
+      try {
+        const { spawn } = await import("child_process");
+        const child = spawn("cmd.exe", ["/c", "start", "", url], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+        return { success: true };
+      } catch (cmdErr: any) {
+        return {
+          success: false,
+          error: psErr?.message || cmdErr?.message || "Failed to open URL in default browser.",
+        };
+      }
+    }
   }
 }
