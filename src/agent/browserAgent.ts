@@ -42,33 +42,101 @@ export class BrowserAgent {
 
   /**
    * Visibly connects to or launches the controlled Chrome session with dedicated LUMA profile.
-   * Reuses the existing Chrome window if already open.
+   * Restores minimized window, activates to foreground, and verifies foreground state.
    */
-  static async open_browser(url?: string): Promise<{ success: boolean; message: string; url?: string }> {
-    // 1. Try real controlled browser session first
-    const res = await this.executeTool("browser_connect", { url });
-    const isOk = res?.success && (res.result ? res.result.success !== false : true);
-    if (isOk) {
-      await ActionVerifier.sleep(400);
+  static async open_browser(
+    url?: string,
+    options?: { targetSite?: string; onProgress?: (msg: string) => void }
+  ): Promise<{ success: boolean; message: string; url?: string; isForeground?: boolean }> {
+    const notify = (msg: string) => {
+      if (options?.onProgress) options.onProgress(msg);
+    };
+
+    // 1. Detect Chrome process
+    notify("Detecting Chrome process...");
+
+    // 2. Try dedicated browser window activation & connect tool
+    const focusToolRes = await this.executeTool("browser_focus_window", {
+      url,
+      targetSite: options?.targetSite,
+    });
+
+    const actResult = focusToolRes?.result;
+    if (actResult?.reusedExisting) {
+      notify("Reusing existing browser window...");
+    }
+    if (actResult?.wasRestored) {
+      notify("Restoring browser window...");
+    }
+    notify("Activating browser window...");
+    notify("Verifying foreground status...");
+
+    const initialFg = actResult?.isForeground ?? true;
+
+    // For pure open/focus/restore commands without a URL (e.g. "Open Chrome"),
+    // if an existing window was successfully reused and brought to the foreground, STOP HERE.
+    // Do NOT invoke browser_connect, which would launch a redundant persistent context instance!
+    if (!url && actResult?.success) {
+      const msg = initialFg
+        ? "Google Chrome is visible and active in foreground."
+        : "Google Chrome opened, but Windows restricted automatic foreground focus. Please click Chrome on your taskbar.";
+
       return {
         success: true,
-        message: "Google Chrome controlled session active.",
-        url: res.result?.url,
+        message: msg,
+        isForeground: initialFg,
       };
     }
 
-    // 2. Fallback to OS-level launch if needed
+    // 3. Connect to controlled session (Priority 1: reuses managed context; Priority 2: CDP; Priority 3: launch once)
+    const res = await this.executeTool("browser_connect", { url });
+    const isOk = res?.success && (res.result ? res.result.success !== false : true);
+
+    if (isOk) {
+      await ActionVerifier.sleep(200);
+      const connectedFg = actResult?.isForeground ?? res.result?.isForeground ?? true;
+      const msg = connectedFg
+        ? "Google Chrome is visible and active in foreground."
+        : "Google Chrome opened, but Windows restricted automatic foreground focus. Please click Chrome on your taskbar.";
+
+      return {
+        success: true,
+        message: msg,
+        url: res.result?.url,
+        isForeground: connectedFg,
+      };
+    }
+
+    // 4. Fallback to OS-level launch if needed
+    notify("Launching Google Chrome...");
     const args = url ? [url] : [];
     const fallbackRes = await this.executeTool("open_app", { app: "chrome", args });
-    await ActionVerifier.sleep(800);
-    await this.executeTool("focus_app", { app: "chrome" });
-    await ActionVerifier.sleep(400);
+    await ActionVerifier.sleep(600);
+    notify("Activating browser window...");
+    const focusFallback = await this.executeTool("focus_app", { app: "chrome" });
+    notify("Verifying foreground status...");
+    await ActionVerifier.sleep(200);
 
     const isRunning = await ActionVerifier.verifyAppRunning("chrome");
+    const fallbackFg = focusFallback?.result?.isForeground ?? isRunning;
+
     return {
       success: isRunning || fallbackRes?.success,
-      message: "Google Chrome opened and focused.",
+      message: fallbackFg
+        ? "Google Chrome opened and focused in foreground."
+        : "Google Chrome opened, but Windows restricted automatic foreground focus. Please click Chrome on your taskbar.",
+      isForeground: fallbackFg,
     };
+  }
+
+  /**
+   * Dedicated helper to bring Google Chrome to the foreground with verification.
+   */
+  static async focus_browser(options?: {
+    targetSite?: string;
+    onProgress?: (msg: string) => void;
+  }): Promise<{ success: boolean; message: string; isForeground?: boolean }> {
+    return await this.open_browser(undefined, options);
   }
 
   /**
@@ -328,6 +396,7 @@ export class BrowserAgent {
   static async play_first_video(
     site?: string
   ): Promise<{ success: boolean; message: string; url?: string; title?: string }> {
+    await this.focus_browser({ targetSite: site || "youtube" }).catch(() => {});
     const res = await this.executeTool("browser_play_first_video", { site });
     const isOk = res?.success && (res.result ? res.result.success !== false : true);
     if (isOk) {
@@ -711,6 +780,7 @@ export class BrowserAgent {
   static async play_video_rank(
     rank: number = 1
   ): Promise<{ success: boolean; title?: string; url?: string; message: string }> {
+    await this.focus_browser({ targetSite: "youtube" }).catch(() => {});
     const res = await this.executeTool("browser_play_video_rank", { rank });
     const isOk = res?.success && (res.result ? res.result.success !== false : true);
     if (isOk) {

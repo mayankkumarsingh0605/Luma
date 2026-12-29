@@ -1,5 +1,5 @@
 import type { IntentMatchResult } from "./types.js";
-import { CalendarParser } from "../../../server/calendar/calendarParser.js";
+import { CalendarParser } from "../../calendar/calendarParser.js";
 
 /**
  * LUMA Calendar Intent Matcher (Phase 2 Full Event Management)

@@ -4,7 +4,10 @@ param (
     [string]$Action,
 
     [Parameter(Mandatory = $false)]
-    [string]$Target
+    [string]$Target,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ExcludeTarget
 )
 
 $code = @"
@@ -17,6 +20,10 @@ using System.Threading;
 public class WinWindowManager {
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool LockSetForegroundWindow(uint uCode);
+    public const uint LSFW_UNLOCK = 2;
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool EnumDesktopWindows(IntPtr hDesktop, EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -207,9 +214,16 @@ public class WinWindowManager {
                 return;
             }
 
-            // Unminimize if minimized
+            // Unlock foreground window activation for background process
+            try { LockSetForegroundWindow(LSFW_UNLOCK); } catch {}
+
+            // Unminimize if minimized, waiting for restore animation to complete
             if (IsIconic(targetHwnd)) {
                 ShowWindowAsync(targetHwnd, SW_RESTORE);
+                for (int r = 0; r < 6; r++) {
+                    Thread.Sleep(35);
+                    if (!IsIconic(targetHwnd)) break;
+                }
             }
             ShowWindowAsync(targetHwnd, SW_SHOW);
             BringWindowToTop(targetHwnd);
@@ -240,6 +254,11 @@ public class WinWindowManager {
                 Thread.Sleep(50);
                 finalFg = GetForegroundWindow();
                 if (finalFg == targetHwnd) break;
+                if (i == 3) {
+                    BringWindowToTop(targetHwnd);
+                    SetForegroundWindow(targetHwnd);
+                    SwitchToThisWindow(targetHwnd, true);
+                }
             }
 
             finalFg = GetForegroundWindow();
@@ -393,6 +412,15 @@ switch ($Action) {
         if (-not $windows -or $windows.Count -eq 0) {
             @{ success = $false; error = "No open visible windows found on the desktop." } | ConvertTo-Json -Compress
             return
+        }
+
+        if ($ExcludeTarget) {
+            $exClean = $ExcludeTarget.ToLower().Trim()
+            $windows = $windows | Where-Object { -not $_.title.ToLower().Contains($exClean) }
+            if (-not $windows -or $windows.Count -eq 0) {
+                @{ success = $false; error = "No open visible windows found after applying exclusion '$ExcludeTarget'." } | ConvertTo-Json -Compress
+                return
+            }
         }
 
         $matched = $null
@@ -584,7 +612,7 @@ switch ($Action) {
             $restOk = [WinWindowManager]::RestoreTargetWindow($targetHwnd)
             $actRes = [WinWindowManager]::ActivateAndVerify($matched.hwnd, [int]$matched.processId)
             @{
-                success = $restOk
+                success = ($restOk -or $actRes["success"] -eq $true)
                 hwnd = $matched.hwnd
                 title = $matched.title
                 processName = $matched.processName

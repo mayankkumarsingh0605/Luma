@@ -11,6 +11,7 @@ import { BrowserController } from "../browser/browserController.js";
 import { ContextManager } from "../../memory/contextManager.js";
 import { GoogleOAuthManager } from "../../calendar/googleOAuthManager.js";
 import { GoogleCalendarClient } from "../../calendar/googleCalendarClient.js";
+import { NLUService } from "../../intelligence/nlu/nluService.js";
 
 export interface RegisteredTool {
   definition: ToolDefinition;
@@ -744,6 +745,33 @@ export class ToolRegistry {
     });
 
     // 8. Real DOM Browser Automation Tools (Controlled Chrome Session)
+    this.register({
+      definition: {
+        name: "browser_focus_window",
+        displayName: "Bring Browser to Foreground",
+        description: "Finds or launches Google Chrome, restores if minimized, brings to foreground, and verifies activation.",
+        category: "app",
+        safetyLevel: "SAFE",
+        parameters: [
+          {
+            name: "url",
+            type: "string",
+            description: "Optional initial or destination URL.",
+            required: false,
+          },
+          {
+            name: "targetSite",
+            type: "string",
+            description: "Optional target site name or keyword.",
+            required: false,
+          },
+        ],
+      },
+      handler: async (args) => {
+        return await BrowserController.focusWindow(args);
+      },
+    });
+
     this.register({
       definition: {
         name: "browser_connect",
@@ -2311,6 +2339,59 @@ export class ToolRegistry {
       },
       handler: async (args) => {
         return await GoogleCalendarClient.checkConflicts(args.start, args.end, args.excludeEventId);
+      },
+    });
+
+    // 12. Intelligent NLU Tools
+    this.register({
+      definition: {
+        name: "nlu_interpret_command",
+        displayName: "NLU Command Interpreter",
+        description: "Interprets natural language commands using the LLM NLU service.",
+        category: "system",
+        safetyLevel: "SAFE",
+        parameters: [
+          { name: "command", type: "string", description: "User command text to interpret.", required: true },
+          { name: "context", type: "object", description: "Optional context metadata.", required: false },
+        ],
+      },
+      handler: async (args) => {
+        return await NLUService.interpretCommand(args.command, args.context);
+      },
+    });
+
+    this.register({
+      definition: {
+        name: "telemetry_record_local",
+        displayName: "Record Local Success Telemetry",
+        description: "Records a local deterministic routing success (0 LLM calls generated).",
+        category: "system",
+        safetyLevel: "SAFE",
+        parameters: [
+          {
+            name: "command",
+            type: "string",
+            description: "The raw user command.",
+            required: true,
+          },
+          {
+            name: "intent",
+            type: "string",
+            description: "The matched local intent.",
+            required: true,
+          },
+          {
+            name: "durationMs",
+            type: "number",
+            description: "Duration in milliseconds.",
+            required: false,
+          },
+        ],
+      },
+      handler: async (args) => {
+        const { FallbackManager } = await import("../../intelligence/nlu/fallbackManager.js");
+        FallbackManager.recordLocalSuccess(args.command || "", args.intent || "LOCAL", args.durationMs || 0);
+        return { success: true };
       },
     });
   }

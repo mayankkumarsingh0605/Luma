@@ -1,7 +1,7 @@
 import type { RoutedCommand } from "../router/commandRouter.js";
 import type { WorkflowContext, WorkflowResult } from "./types.js";
 import { ComputerStateManager } from "../state/computerState.js";
-import { CalendarParser, type ParsedCalendarCommand } from "../../server/calendar/calendarParser.js";
+import { CalendarParser, type ParsedCalendarCommand } from "../calendar/calendarParser.js";
 
 /**
  * Invokes a tool via canonical ToolExecutor (direct in Node/tests, HTTP in browser).
@@ -256,18 +256,27 @@ export async function executeCalendarWorkflow(
     // ------------------------------------------------------------------------
 
     case "CALENDAR_CREATE_EVENT": {
-      context.onProgress("Analyzing calendar event details...", "in-progress");
+      context.onProgress("Calendar create intent detected", "completed");
       const parsed: ParsedCalendarCommand = args?.parsed || CalendarParser.parseCommand(routed.rawCommand);
+
+      // Safe diagnostic telemetry (no tokens, credentials, or sensitive data)
+      const eventType = parsed.isAllDay ? "All-Day" : "Timed";
+      context.onProgress(
+        `Parsed event: "${parsed.summary}" [${eventType}] Date: ${parsed.date || "none"}, Time: ${parsed.time || (parsed.isAllDay ? "All-Day" : "none")}`,
+        "completed"
+      );
 
       // Validate required details
       if (parsed.missingFields && parsed.missingFields.length > 0) {
-        context.onProgress("Missing event details", "failed");
+        context.onProgress(`Validation failed: missing ${parsed.missingFields.join(", ")}`, "failed");
         const missing = parsed.missingFields.join(" and ");
         return {
           success: false,
           message: `I need a bit more information to schedule this event. Please specify the ${missing}.`,
         };
       }
+
+      context.onProgress("Structured event validated successfully", "completed");
 
       const dateStr = parsed.date || CalendarParser.toYmd(new Date());
       let startIso: string;
@@ -287,6 +296,7 @@ export async function executeCalendarWorkflow(
       // Run conflict detection
       let conflictWarning = "";
       if (!parsed.isAllDay) {
+        context.onProgress("Checking calendar schedule conflicts...", "in-progress");
         const conflictRes = await callTool("calendar_check_conflicts", { start: startIso, end: endIso });
         const conflictData = conflictRes.result || conflictRes;
         if (conflictData.hasConflict && conflictData.conflictingEvents?.length > 0) {
@@ -339,7 +349,7 @@ export async function executeCalendarWorkflow(
         timestamp: new Date().toISOString(),
       });
 
-      context.onProgress("Awaiting confirmation to create calendar event...", "in-progress");
+      context.onProgress(`Approval requested for event "${parsed.summary}"`, "in-progress");
       return {
         success: true,
         message: prompt,
@@ -361,14 +371,38 @@ export async function executeCalendarWorkflow(
 
       if (candidates.length === 0) {
         context.onProgress("No matching event found", "failed");
+        const queryName = parsed.targetQuery || parsed.summary || "meeting";
         return {
           success: false,
-          message: `No matching event found on your calendar for "${parsed.targetQuery || parsed.summary || "meeting"}".`,
+          message: `I couldn't find an event named ${queryName}.`,
         };
       }
 
       if (candidates.length > 1 && !parsed.targetDate) {
         context.onProgress("Multiple events matched", "completed");
+        ComputerStateManager.setPendingDisambiguation({
+          originalCommand: routed.rawCommand,
+          action: "update",
+          searchQuery: parsed.targetQuery || parsed.summary || "",
+          candidates: candidates.map((c: any) => ({
+            id: c.id,
+            summary: c.summary,
+            date: c.date,
+            start: c.start,
+            end: c.end,
+            formattedDate: c.formattedDate,
+            formattedTime: c.formattedTime,
+            location: c.location,
+            attendees: c.attendees,
+            isAllDay: c.isAllDay,
+            recurrence: c.recurrence,
+            durationMinutes: c.durationMinutes,
+          })),
+          parsedCommand: parsed,
+          timestamp: new Date().toISOString(),
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        });
+
         const list = candidates
           .map((c: any, i: number) => `${i + 1}. ${c.summary} — ${c.formattedDate} (${c.formattedTime})`)
           .join("\n");
@@ -453,14 +487,38 @@ export async function executeCalendarWorkflow(
 
       if (candidates.length === 0) {
         context.onProgress("No matching event found", "failed");
+        const queryName = parsed.targetQuery || parsed.summary || "meeting";
         return {
           success: false,
-          message: `No matching event found to cancel for "${parsed.targetQuery || parsed.summary || "meeting"}".`,
+          message: `I couldn't find an event named ${queryName}.`,
         };
       }
 
       if (candidates.length > 1 && !parsed.targetDate) {
         context.onProgress("Multiple events matched", "completed");
+        ComputerStateManager.setPendingDisambiguation({
+          originalCommand: routed.rawCommand,
+          action: "delete",
+          searchQuery: parsed.targetQuery || parsed.summary || "",
+          candidates: candidates.map((c: any) => ({
+            id: c.id,
+            summary: c.summary,
+            date: c.date,
+            start: c.start,
+            end: c.end,
+            formattedDate: c.formattedDate,
+            formattedTime: c.formattedTime,
+            location: c.location,
+            attendees: c.attendees,
+            isAllDay: c.isAllDay,
+            recurrence: c.recurrence,
+            durationMinutes: c.durationMinutes,
+          })),
+          parsedCommand: parsed,
+          timestamp: new Date().toISOString(),
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        });
+
         const list = candidates
           .map((c: any, i: number) => `${i + 1}. ${c.summary} — ${c.formattedDate} (${c.formattedTime})`)
           .join("\n");
@@ -510,9 +568,46 @@ export async function executeCalendarWorkflow(
       const candidates = searchData.events || [];
 
       if (candidates.length === 0) {
+        context.onProgress("No matching event found", "failed");
+        const queryName = parsed.targetQuery || parsed.summary || "meeting";
         return {
           success: false,
-          message: "Could not find the original event to duplicate.",
+          message: `I couldn't find an event named ${queryName}.`,
+        };
+      }
+
+      if (candidates.length > 1 && !parsed.targetDate) {
+        context.onProgress("Multiple events matched", "completed");
+        ComputerStateManager.setPendingDisambiguation({
+          originalCommand: routed.rawCommand,
+          action: "duplicate",
+          searchQuery: parsed.targetQuery || parsed.summary || "",
+          candidates: candidates.map((c: any) => ({
+            id: c.id,
+            summary: c.summary,
+            date: c.date,
+            start: c.start,
+            end: c.end,
+            formattedDate: c.formattedDate,
+            formattedTime: c.formattedTime,
+            location: c.location,
+            attendees: c.attendees,
+            isAllDay: c.isAllDay,
+            recurrence: c.recurrence,
+            durationMinutes: c.durationMinutes,
+          })),
+          parsedCommand: parsed,
+          timestamp: new Date().toISOString(),
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        });
+
+        const list = candidates
+          .map((c: any, i: number) => `${i + 1}. ${c.summary} — ${c.formattedDate} (${c.formattedTime})`)
+          .join("\n");
+        return {
+          success: true,
+          message: `I found multiple matching events on your calendar:\n\n${list}\n\nPlease specify which one you'd like to duplicate.`,
+          data: { ambiguous: true, candidates },
         };
       }
 
@@ -638,6 +733,156 @@ export async function executeCalendarWorkflow(
         success: true,
         message: `Default reminder preference set to ${mins} minutes before meetings.`,
         data: { reminderMinutes: mins },
+      };
+    }
+
+    case "CALENDAR_DISAMBIGUATION_SELECT": {
+      const disambig = ComputerStateManager.getPendingDisambiguation();
+      if (!disambig) {
+        return {
+          success: false,
+          message: "No active event selection in progress or the selection session has expired.",
+        };
+      }
+
+      const idx = args?.selectedIndex;
+      if (typeof idx !== "number" || idx < 0 || idx >= disambig.candidates.length) {
+        return {
+          success: false,
+          message: `Please select a valid option between 1 and ${disambig.candidates.length}.`,
+        };
+      }
+
+      const targetEvent = disambig.candidates[idx];
+      // Clear disambiguation state once a valid candidate is selected
+      ComputerStateManager.clearPendingDisambiguation();
+
+      if (disambig.action === "delete") {
+        const isRecurring = Boolean(targetEvent.recurrence && targetEvent.recurrence.length > 0);
+        const recNote = isRecurring ? "\n⚠️ This is a recurring event. Only this occurrence will be removed." : "";
+
+        const prompt = `Proposed Action: Delete Calendar Event\n• Title: ${targetEvent.summary}\n• Date: ${targetEvent.formattedDate} (${targetEvent.formattedTime})${recNote}\n\nAre you sure you want to remove this event from Google Calendar? (Reply 'yes' to delete or 'no' to cancel)`;
+
+        ComputerStateManager.setPendingConfirmation({
+          action: `Delete Calendar Event: "${targetEvent.summary}"`,
+          target: targetEvent.summary,
+          description: prompt,
+          tool: "calendar_delete_event",
+          args: {
+            eventId: targetEvent.id,
+            recurringScope: "this_occurrence",
+          },
+          timestamp: new Date().toISOString(),
+        });
+
+        context.onProgress("Awaiting confirmation to delete event...", "in-progress");
+        return {
+          success: true,
+          message: prompt,
+          data: { requiresConfirmation: true, selectedEvent: targetEvent },
+        };
+      }
+
+      if (disambig.action === "update") {
+        const parsed = disambig.parsedCommand || {};
+        let newStartIso: string | undefined = undefined;
+        let newEndIso: string | undefined = undefined;
+        const updatesSummary: string[] = [];
+
+        if (parsed.time) {
+          const dateStr =
+            parsed.date ||
+            (targetEvent.start ? targetEvent.start.slice(0, 10) : targetEvent.date) ||
+            new Date().toISOString().slice(0, 10);
+          const startDate = new Date(`${dateStr}T${parsed.time}:00`);
+          const durationMs = (parsed.durationMinutes || targetEvent.durationMinutes || 60) * 60000;
+          newStartIso = startDate.toISOString();
+          newEndIso = new Date(startDate.getTime() + durationMs).toISOString();
+          updatesSummary.push(
+            `• New Time: ${parsed.time} (${parsed.durationMinutes || targetEvent.durationMinutes || 60} mins)`
+          );
+        }
+
+        if (parsed.location) {
+          updatesSummary.push(`• New Location: ${parsed.location}`);
+        }
+
+        if (parsed.attendees && parsed.attendees.length > 0) {
+          updatesSummary.push(`• Updated Attendees: ${parsed.attendees.join(", ")}`);
+        }
+
+        const prompt = `Proposed Action: Update Calendar Event\n• Event: ${targetEvent.summary}\n• Current: ${targetEvent.formattedDate} (${targetEvent.formattedTime})\n${updatesSummary.join("\n")}\n\nShould I apply these changes to your Google Calendar? (Reply 'yes' to confirm or 'no' to cancel)`;
+
+        ComputerStateManager.setPendingConfirmation({
+          action: `Update Calendar Event: "${targetEvent.summary}"`,
+          target: targetEvent.summary,
+          description: prompt,
+          tool: "calendar_update_event",
+          args: {
+            eventId: targetEvent.id,
+            summary: parsed.summary && parsed.summary !== targetEvent.summary ? parsed.summary : undefined,
+            start: newStartIso,
+            end: newEndIso,
+            durationMinutes: parsed.durationMinutes,
+            location: parsed.location,
+            attendees: parsed.attendees,
+            recurringScope: parsed.recurringScope || "this_occurrence",
+          },
+          timestamp: new Date().toISOString(),
+        });
+
+        context.onProgress("Awaiting confirmation to update event...", "in-progress");
+        return {
+          success: true,
+          message: prompt,
+          data: { requiresConfirmation: true, selectedEvent: targetEvent },
+        };
+      }
+
+      if (disambig.action === "duplicate") {
+        const parsed = disambig.parsedCommand || {};
+        const newDate = parsed.date || CalendarParser.toYmd(new Date());
+        let newStartIso: string;
+        let newEndIso: string;
+
+        if (targetEvent.isAllDay) {
+          newStartIso = newDate;
+          newEndIso = newDate;
+        } else {
+          const timePart = targetEvent.start?.includes("T")
+            ? targetEvent.start.split("T")[1].slice(0, 5)
+            : "10:00";
+          newStartIso = `${newDate}T${timePart}:00`;
+          const durationMs = (targetEvent.durationMinutes || 60) * 60000;
+          newEndIso = new Date(new Date(newStartIso).getTime() + durationMs).toISOString();
+        }
+
+        const prompt = `Proposed Action: Duplicate Calendar Event\n• Original: "${targetEvent.summary}" (${targetEvent.formattedDate} at ${targetEvent.formattedTime})\n• Duplicating to: ${newDate}\n\nShould I create this duplicate event on your Google Calendar? (Reply 'yes' to confirm or 'no' to cancel)`;
+
+        ComputerStateManager.setPendingConfirmation({
+          action: `Duplicate Calendar Event: "${targetEvent.summary}"`,
+          target: targetEvent.summary,
+          description: prompt,
+          tool: "calendar_duplicate_event",
+          args: {
+            eventId: targetEvent.id,
+            newStart: newStartIso,
+            newEnd: newEndIso,
+          },
+          timestamp: new Date().toISOString(),
+        });
+
+        context.onProgress("Awaiting confirmation to duplicate event...", "in-progress");
+        return {
+          success: true,
+          message: prompt,
+          data: { requiresConfirmation: true, selectedEvent: targetEvent },
+        };
+      }
+
+      return {
+        success: false,
+        message: "Unrecognized disambiguation action.",
       };
     }
 

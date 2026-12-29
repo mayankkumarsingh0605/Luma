@@ -715,7 +715,8 @@ export class WorkflowEngine {
       case "CALENDAR_DUPLICATE_EVENT":
       case "CALENDAR_SEARCH_EVENTS":
       case "CALENDAR_CHECK_AVAILABILITY":
-      case "CALENDAR_UPDATE_REMINDER_PREFERENCE": {
+      case "CALENDAR_UPDATE_REMINDER_PREFERENCE":
+      case "CALENDAR_DISAMBIGUATION_SELECT": {
         return await executeCalendarWorkflow(routed, context);
       }
 

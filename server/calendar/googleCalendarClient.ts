@@ -348,7 +348,13 @@ export class GoogleCalendarClient {
 
       if (params.isAllDay) {
         const startDate = params.start.slice(0, 10);
-        const endDate = params.end ? params.end.slice(0, 10) : startDate;
+        let endDate = params.end ? params.end.slice(0, 10) : startDate;
+        if (endDate === startDate) {
+          // Google Calendar API requires exclusive end date for all-day events
+          const nextDay = new Date(`${startDate}T00:00:00Z`);
+          nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+          endDate = nextDay.toISOString().slice(0, 10);
+        }
         requestBody.start = { date: startDate };
         requestBody.end = { date: endDate };
       } else {
@@ -366,13 +372,31 @@ export class GoogleCalendarClient {
       }
 
       if (params.attendees && params.attendees.length > 0) {
-        requestBody.attendees = params.attendees.map((a) => {
+        const validApiAttendees: Array<{ email: string; displayName?: string }> = [];
+        const namedAttendees: string[] = [];
+
+        for (const a of params.attendees) {
           if (typeof a === "string") {
-            const email = a.includes("@") ? a : `${a.toLowerCase().replace(/\s+/g, "")}@example.com`;
-            return { email, displayName: a };
+            if (a.includes("@")) {
+              validApiAttendees.push({ email: a });
+            } else {
+              // Names without emails are not converted into invented fake email addresses
+              namedAttendees.push(a);
+            }
+          } else if (a && typeof a === "object" && (a as any).email) {
+            validApiAttendees.push(a as any);
           }
-          return a;
-        });
+        }
+
+        if (validApiAttendees.length > 0) {
+          requestBody.attendees = validApiAttendees;
+        }
+        if (namedAttendees.length > 0) {
+          const attendeeNote = `Attendees: ${namedAttendees.join(", ")}`;
+          requestBody.description = requestBody.description
+            ? `${requestBody.description}\n${attendeeNote}`
+            : attendeeNote;
+        }
       }
 
       if (params.createMeet !== false && !params.isAllDay) {
@@ -458,28 +482,116 @@ export class GoogleCalendarClient {
       const rawItems = response.data.items || [];
       let events = rawItems.map((item) => this.mapItemToSummary(item, timeZone));
 
-      // Local refinement if query was provided
-      if (params.query) {
-        const qLower = params.query.toLowerCase().trim();
-        events = events.filter(
-          (e) =>
-            e.summary.toLowerCase().includes(qLower) ||
-            e.description?.toLowerCase().includes(qLower) ||
-            e.attendees?.some((a) => (a.displayName?.toLowerCase().includes(qLower)) || a.email.toLowerCase().includes(qLower))
-        );
-      }
-
-      if (params.attendee) {
-        const attLower = params.attendee.toLowerCase().trim();
-        events = events.filter((e) =>
-          e.attendees?.some((a) => (a.displayName?.toLowerCase().includes(attLower)) || a.email.toLowerCase().includes(attLower))
-        );
-      }
+      // Strictly rank and filter events against relevance threshold (discarding unrelated candidates)
+      events = this.rankAndFilterEvents(events, params.query, params.date, params.attendee);
 
       return { success: true, events, count: events.length };
     } catch (err: any) {
       return { success: false, events: [], count: 0, error: err?.message || "Failed to search events." };
     }
+  }
+
+  /**
+   * Ranks and strictly filters events against query, date, and attendee criteria.
+   * Discards unrelated candidates below the relevance threshold (score < 500).
+   */
+  static rankAndFilterEvents(
+    events: CalendarEventSummary[],
+    query?: string,
+    targetDate?: string,
+    targetAttendee?: string
+  ): CalendarEventSummary[] {
+    if (!query && !targetDate && !targetAttendee) {
+      return events;
+    }
+
+    const qClean = query ? query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim() : "";
+    const qWords = qClean ? qClean.split(" ").filter((w) => w.length > 0) : [];
+
+    interface ScoredEvent {
+      event: CalendarEventSummary;
+      score: number;
+    }
+
+    const scored: ScoredEvent[] = [];
+
+    for (const e of events) {
+      let score = 0;
+      const titleClean = (e.summary || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+      const descClean = (e.description || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+      const titleWords = new Set(titleClean.split(" "));
+
+      if (qClean) {
+        // 1. Exact title match (normalized)
+        if (titleClean === qClean) {
+          score += 1000;
+        }
+        // 2. Strict exact phrase match (title includes full query phrase)
+        else if (titleClean.includes(qClean)) {
+          score += 800;
+        }
+        // 3. All query words present in title
+        else if (qWords.length > 0 && qWords.every((w) => titleWords.has(w))) {
+          score += 600;
+        }
+        // 4. Token overlap
+        else if (qWords.length > 1) {
+          const matchCount = qWords.filter((w) => titleWords.has(w)).length;
+          // Only reward if at least 50% of query words match
+          if (matchCount / qWords.length >= 0.5) {
+            score += Math.round((matchCount / qWords.length) * 400);
+          }
+        } else if (qWords.length === 1 && titleWords.has(qWords[0])) {
+          score += 500;
+        }
+
+        // Attendee or description match bonus
+        if (
+          e.attendees?.some(
+            (a) => a.displayName?.toLowerCase().includes(qClean) || a.email.toLowerCase().includes(qClean)
+          )
+        ) {
+          score += 450;
+        } else if (descClean.includes(qClean)) {
+          score += 350;
+        }
+      } else {
+        // No query provided: baseline score for date/attendee filtering
+        score = 500;
+      }
+
+      // Date matching
+      if (targetDate) {
+        const evDate = e.start ? e.start.slice(0, 10) : "";
+        if (evDate === targetDate) {
+          score += 200;
+        } else {
+          score -= 500; // Heavy penalty for date mismatch when date is specifically targeted
+        }
+      }
+
+      // Attendee matching
+      if (targetAttendee) {
+        const attClean = targetAttendee.toLowerCase().trim();
+        const hasAtt = e.attendees?.some(
+          (a) => a.displayName?.toLowerCase().includes(attClean) || a.email.toLowerCase().includes(attClean)
+        );
+        if (hasAtt) {
+          score += 300;
+        } else {
+          score -= 200;
+        }
+      }
+
+      // Strict threshold: score must be at least 500
+      if (score >= 500) {
+        scored.push({ event: e, score });
+      }
+    }
+
+    // Sort descending by relevance score
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((s) => s.event);
   }
 
   /**

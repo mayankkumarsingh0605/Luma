@@ -9,8 +9,12 @@ import { BrowserAgent } from "../../agent/browserAgent.js";
  * Common helper to launch a URL in Google Chrome, focus the window, and verify launch.
  * Reuses the active controlled session without spawning duplicate windows.
  */
-async function launchAndFocusChrome(url: string): Promise<boolean> {
-  await BrowserAgent.open_browser();
+async function launchAndFocusChrome(
+  url: string,
+  site?: string,
+  onProgress?: (msg: string) => void
+): Promise<boolean> {
+  await BrowserAgent.open_browser(url, { targetSite: site, onProgress });
   const navRes = await BrowserAgent.navigate_to_url(url);
   return navRes.success;
 }
@@ -27,7 +31,10 @@ export class YouTubeSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: YouTube", "in-progress");
     context.onProgress("Module selected: YouTube", "in-progress");
     context.onProgress("Opening YouTube in browser...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(url, {
+      targetSite: "youtube",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
     const navRes = await BrowserAgent.navigate_to_url(url);
     if (!navRes.success) {
       throw new Error(`Failed to navigate to YouTube: ${navRes.message}`);
@@ -58,7 +65,10 @@ export class YouTubeSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: YouTube", "in-progress");
     context.onProgress("Module selected: YouTube", "in-progress");
     context.onProgress("Connecting to controlled browser session...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(homeUrl, {
+      targetSite: "youtube",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
 
     context.onProgress("Navigating to YouTube...", "in-progress");
     const navRes = await BrowserAgent.navigate_to_url(homeUrl);
@@ -108,7 +118,10 @@ export class AmazonSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Amazon", "in-progress");
     context.onProgress("Module selected: Amazon", "in-progress");
     context.onProgress("Opening Amazon in browser...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(url, {
+      targetSite: "amazon",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
     const navRes = await BrowserAgent.navigate_to_url(url);
     if (!navRes.success) {
       throw new Error(`Failed to navigate to Amazon: ${navRes.message}`);
@@ -140,7 +153,10 @@ export class AmazonSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Amazon", "in-progress");
     context.onProgress("Module selected: Amazon", "in-progress");
     context.onProgress("Connecting to controlled browser session...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(homeUrl, {
+      targetSite: "amazon",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
 
     context.onProgress("Navigating to Amazon homepage...", "in-progress");
     const navRes = await BrowserAgent.navigate_to_url(homeUrl);
@@ -190,7 +206,10 @@ export class FlipkartSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Flipkart", "in-progress");
     context.onProgress("Module selected: Flipkart", "in-progress");
     context.onProgress("Opening Flipkart in browser...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(url, {
+      targetSite: "flipkart",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
     const navRes = await BrowserAgent.navigate_to_url(url);
     if (!navRes.success) {
       throw new Error(`Failed to navigate to Flipkart: ${navRes.message}`);
@@ -221,7 +240,10 @@ export class FlipkartSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Flipkart", "in-progress");
     context.onProgress("Module selected: Flipkart", "in-progress");
     context.onProgress("Connecting to controlled browser session...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(homeUrl, {
+      targetSite: "flipkart",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
 
     context.onProgress("Navigating to Flipkart homepage...", "in-progress");
     const navRes = await BrowserAgent.navigate_to_url(homeUrl);
@@ -269,7 +291,10 @@ export class GoogleSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Google", "in-progress");
     context.onProgress("Module selected: Google", "in-progress");
     context.onProgress("Opening Google in browser...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(url, {
+      targetSite: "google",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
     const navRes = await BrowserAgent.navigate_to_url(url);
     if (!navRes.success) {
       throw new Error(`Failed to navigate to Google: ${navRes.message}`);
@@ -300,7 +325,10 @@ export class GoogleSearchAdapter implements SearchAdapter {
     context.onProgress("Website detected: Google", "in-progress");
     context.onProgress("Module selected: Google", "in-progress");
     context.onProgress("Connecting to controlled browser session...", "in-progress");
-    await BrowserAgent.open_browser();
+    await BrowserAgent.open_browser(homeUrl, {
+      targetSite: "google",
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
 
     context.onProgress("Navigating to Google...", "in-progress");
     const navRes = await BrowserAgent.navigate_to_url(homeUrl);

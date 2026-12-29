@@ -15,6 +15,31 @@ export interface PendingConfirmation {
   timestamp: string;
 }
 
+export interface PendingDisambiguationCandidate {
+  id: string;
+  summary: string;
+  date?: string;
+  start?: string;
+  end?: string;
+  formattedDate: string;
+  formattedTime: string;
+  location?: string;
+  attendees?: Array<{ email: string; displayName?: string }>;
+  isAllDay?: boolean;
+  recurrence?: string[];
+  durationMinutes?: number;
+}
+
+export interface PendingDisambiguation {
+  originalCommand: string;
+  action: "delete" | "update" | "duplicate";
+  searchQuery: string;
+  candidates: PendingDisambiguationCandidate[];
+  parsedCommand?: any;
+  timestamp: string;
+  expiresAt: number; // TTL timestamp in ms
+}
+
 export interface ComputerAgentState {
   active_app: string;
   active_window: string;
@@ -24,6 +49,7 @@ export interface ComputerAgentState {
   last_action?: string;
   last_action_status?: "success" | "failed" | "pending";
   pendingConfirmation?: PendingConfirmation | null;
+  pendingDisambiguation?: PendingDisambiguation | null;
 }
 
 const defaultState: ComputerAgentState = {
@@ -35,6 +61,7 @@ const defaultState: ComputerAgentState = {
   last_action: undefined,
   last_action_status: undefined,
   pendingConfirmation: null,
+  pendingDisambiguation: null,
 };
 
 let currentState: ComputerAgentState = { ...defaultState };
@@ -76,6 +103,42 @@ export class ComputerStateManager {
    */
   static clearPendingConfirmation(): void {
     currentState.pendingConfirmation = null;
+  }
+
+  /**
+   * Sets a pending disambiguation state when multiple calendar events match a query.
+   */
+  static setPendingDisambiguation(disambig: PendingDisambiguation | null): void {
+    currentState.pendingDisambiguation = disambig;
+  }
+
+  /**
+   * Retrieves the currently active pending disambiguation, if any and not expired.
+   */
+  static getPendingDisambiguation(): PendingDisambiguation | null {
+    const d = currentState.pendingDisambiguation;
+    if (!d) return null;
+    if (Date.now() > d.expiresAt) {
+      currentState.pendingDisambiguation = null;
+      return null;
+    }
+    return d;
+  }
+
+  /**
+   * Checks whether the current pending disambiguation is expired.
+   */
+  static isDisambiguationExpired(): boolean {
+    const d = currentState.pendingDisambiguation;
+    if (!d) return true;
+    return Date.now() > d.expiresAt;
+  }
+
+  /**
+   * Clears any active pending disambiguation.
+   */
+  static clearPendingDisambiguation(): void {
+    currentState.pendingDisambiguation = null;
   }
 
   /**

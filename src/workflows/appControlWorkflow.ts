@@ -32,19 +32,22 @@ export async function executeAppControlWorkflow(
   context.onProgress(`${verb} ${appDisplayName}...`, "in-progress");
 
   try {
-    // 1. Google Chrome: Use controlled browser session for open actions to ensure single-window reuse
-    if (appCanonical === "chrome" && action === "open") {
-      const browserRes = await BrowserAgent.open_browser();
+    // 1. Google Chrome: Use controlled browser session for open/focus/restore to ensure single-window reuse & verified foreground activation
+    if (appCanonical === "chrome" && (action === "open" || action === "focus" || action === "restore")) {
+      const browserRes = await BrowserAgent.open_browser(undefined, {
+        targetSite: "chrome",
+        onProgress: (msg) => context.onProgress(msg, "in-progress"),
+      });
       if (browserRes.success) {
-        context.onProgress(`${appDisplayName} opened successfully`, "completed");
+        context.onProgress(`${appDisplayName} active in foreground`, "completed");
         ComputerStateManager.update({
           active_app: "chrome",
-          last_action: `Opened ${appDisplayName}`,
+          last_action: `${verb} ${appDisplayName}`,
           last_action_status: "success",
         });
         return {
           success: true,
-          message: `${appDisplayName} opened and ready.`,
+          message: browserRes.message || `${appDisplayName} opened and ready.`,
         };
       }
     }

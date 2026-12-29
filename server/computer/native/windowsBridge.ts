@@ -488,14 +488,16 @@ if ($pidOut -gt 0) {
    * Focus an application window by title, process name, or HWND.
    * Restores minimized window, shows it, and sets it to the foreground with verification.
    */
-  static async focusWindow(titleOrProcessOrHwnd: string): Promise<FocusWindowResult> {
+  static async focusWindow(
+    titleOrProcessOrHwnd: string,
+    options?: { excludeTitle?: string }
+  ): Promise<FocusWindowResult> {
     try {
-      const res = await this.runScriptFile<FocusWindowResult>(WINDOW_MANAGER_SCRIPT, [
-        "-Action",
-        "focus",
-        "-Target",
-        titleOrProcessOrHwnd,
-      ]);
+      const args = ["-Action", "focus", "-Target", titleOrProcessOrHwnd];
+      if (options?.excludeTitle) {
+        args.push("-ExcludeTarget", options.excludeTitle);
+      }
+      const res = await this.runScriptFile<FocusWindowResult>(WINDOW_MANAGER_SCRIPT, args);
       if (res && typeof res.success === "boolean") {
         return res;
       }
@@ -515,6 +517,18 @@ $success = $wshell.AppActivate($target)
       return { success: Boolean(res.success) };
     } catch {
       return { success: false, error: `Could not activate window '${titleOrProcessOrHwnd}'.` };
+    }
+  }
+
+  /**
+   * Verifies if a specific HWND is currently the foreground window on Windows.
+   */
+  static async isWindowForeground(hwnd: number): Promise<boolean> {
+    try {
+      const active = await this.getActiveWindowInfo();
+      return active.hwnd === hwnd;
+    } catch {
+      return false;
     }
   }
 

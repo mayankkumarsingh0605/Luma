@@ -10,8 +10,10 @@ import { ToolRegistry } from "../server/computer/tools/toolRegistry.js";
 import { ToolExecutor } from "../server/computer/tools/toolExecutor.js";
 import { ActionLogger } from "../server/computer/logging/actionLogger.js";
 import { routeCommand } from "../src/router/commandRouter.js";
+import { executeCalendarWorkflow } from "../src/workflows/calendarWorkflow.js";
 import { ConfirmationManager } from "../src/confirmation/confirmationManager.js";
 import { ComputerStateManager } from "../src/state/computerState.js";
+import { CalendarParser } from "../server/calendar/calendarParser.js";
 
 console.log("=================================================");
 console.log("🧪 LUMA Calendar Module Automation Test Suite (Phase 1)");
@@ -36,6 +38,21 @@ function it(desc: string, fn: () => void | Promise<void>) {
 
 async function runTests() {
   const db = MemoryDatabase.getDb();
+
+  // Mock globalThis.fetch for Node-based testing so workflow tool execution routes to ToolExecutor
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url: any, init?: any) => {
+    const urlStr = String(url);
+    if (urlStr.includes("/api/computer/execute")) {
+      const body = init?.body ? JSON.parse(init.body) : {};
+      const res = await ToolExecutor.executeTool(body.tool, body.arguments || {});
+      return {
+        ok: true,
+        json: async () => res,
+      } as any;
+    }
+    return originalFetch(url, init);
+  };
 
   // Clean test setup
   const testKey = crypto.randomBytes(32);
@@ -842,9 +859,539 @@ async function runTests() {
     assert.strictEqual(ComputerStateManager.getPendingConfirmation(), null);
   });
 
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group Q: Comprehensive Date & Time Natural Language Parsing ---");
+  // --------------------------------------------------------------------------
+
+  await it("Accurately parses benchmark failing command: 'schedule a meeting with manisha on 28 november 2026 at 2 pm for 1 hour'", () => {
+    // Current test date: Monday, November 23, 2026
+    const baseDate = new Date("2026-11-23T10:00:00Z");
+    const cmd = "schedule a meeting with manisha on 28 november 2026 at 2 pm for 1 hour";
+
+    const parsed = CalendarParser.parseCommand(cmd, baseDate);
+    assert.strictEqual(parsed.action, "create");
+    assert.strictEqual(parsed.summary, "Meeting with Manisha");
+    assert.strictEqual(parsed.date, "2026-11-28");
+    assert.strictEqual(parsed.time, "14:00");
+    assert.strictEqual(parsed.durationMinutes, 60);
+    assert.deepStrictEqual(parsed.attendees, ["Manisha"]);
+    assert.strictEqual(parsed.missingFields, undefined);
+    assert.strictEqual(parsed.isAllDay, false);
+    assert.strictEqual(parsed.createMeet, true);
+  });
+
+  await it("Accurately parses real test failures A, B, C, D, E, F, G, H", () => {
+    const baseDate = new Date("2026-11-23T10:00:00Z");
+
+    // Test A
+    const tA = CalendarParser.parseCommand("schedule a meeting with janvi on 29 november on 2 pm", baseDate);
+    assert.strictEqual(tA.date, "2026-11-29");
+    assert.strictEqual(tA.time, "14:00");
+    assert.deepStrictEqual(tA.attendees, ["Janvi"]);
+    assert.strictEqual(tA.missingFields, undefined);
+
+    // Test B
+    const tB = CalendarParser.parseCommand("schedule a meeting On November 29 at 2 PM", baseDate);
+    assert.strictEqual(tB.date, "2026-11-29");
+    assert.strictEqual(tB.time, "14:00");
+    assert.strictEqual(tB.missingFields, undefined);
+
+    // Test C
+    const tC = CalendarParser.parseCommand("add an event with janvi on 29 november at 2 pm", baseDate);
+    assert.strictEqual(tC.date, "2026-11-29");
+    assert.strictEqual(tC.time, "14:00");
+    assert.deepStrictEqual(tC.attendees, ["Janvi"]);
+    assert.strictEqual(tC.missingFields, undefined);
+
+    // Test D
+    const tD = CalendarParser.parseCommand("add an event on 29 november as mayank", baseDate);
+    assert.strictEqual(tD.summary, "Mayank");
+    assert.strictEqual(tD.date, "2026-11-29");
+    assert.strictEqual(tD.isAllDay, true);
+    assert.strictEqual(tD.missingFields, undefined); // all-day events do not require time
+
+    // Test E
+    const tE = CalendarParser.parseCommand("add an event of whole day named mayank", baseDate);
+    assert.strictEqual(tE.summary, "Mayank");
+    assert.strictEqual(tE.isAllDay, true);
+    assert.deepStrictEqual(tE.missingFields, ["date"]); // only date is required for whole day event
+
+    // Test F
+    const tF = CalendarParser.parseCommand("schedule a meeting", baseDate);
+    assert.strictEqual(tF.isAllDay, false);
+    assert.deepStrictEqual(tF.missingFields, ["date", "time"]); // timed meeting requires date and time
+
+    // Test G
+    const tG = CalendarParser.parseCommand("schedule a meeting with manisha on 29 november on 2 pm", baseDate);
+    assert.strictEqual(tG.date, "2026-11-29");
+    assert.strictEqual(tG.time, "14:00");
+    assert.deepStrictEqual(tG.attendees, ["Manisha"]);
+    assert.strictEqual(tG.missingFields, undefined);
+
+    // Test H
+    const cmdH = "Create an online meeting called Team Sync tomorrow at 3 PM and generate a Google Meet link.";
+    const routedH = routeCommand(cmdH);
+    assert.strictEqual(routedH.intent, "CALENDAR_CREATE_EVENT");
+    assert.strictEqual(routedH.subCommands, undefined); // Must NOT be split into a compound goal
+    const tH = CalendarParser.parseCommand(cmdH, baseDate);
+    assert.strictEqual(tH.summary, "Team Sync");
+    assert.strictEqual(tH.date, "2026-11-24");
+    assert.strictEqual(tH.time, "15:00");
+    assert.strictEqual(tH.createMeet, true);
+    assert.strictEqual(tH.missingFields, undefined);
+  });
+
+  await it("Accurately parses all required date formats and variations with dynamic base date", () => {
+    // Current test date: Monday, November 23, 2026
+    const baseDate = new Date("2026-11-23T10:00:00Z");
+
+    const cases = [
+      { input: "28 November 2026", expectedDate: "2026-11-28" },
+      { input: "28 November", expectedDate: "2026-11-28" },
+      { input: "November 28, 2026", expectedDate: "2026-11-28" },
+      { input: "November 28", expectedDate: "2026-11-28" },
+      { input: "28th November 2026", expectedDate: "2026-11-28" },
+      { input: "28th November", expectedDate: "2026-11-28" },
+      { input: "28/11/2026", expectedDate: "2026-11-28" },
+      { input: "28-11-2026", expectedDate: "2026-11-28" },
+      { input: "29 November", expectedDate: "2026-11-29" },
+      { input: "November 29", expectedDate: "2026-11-29" },
+      { input: "29th November", expectedDate: "2026-11-29" },
+      { input: "November 29th", expectedDate: "2026-11-29" },
+      { input: "29/11", expectedDate: "2026-11-29" },
+      { input: "29-11", expectedDate: "2026-11-29" },
+      { input: "29/11/2026", expectedDate: "2026-11-29" },
+      { input: "29-11-2026", expectedDate: "2026-11-29" },
+      { input: "29/11/26", expectedDate: "2026-11-29" },
+      { input: "Tomorrow", expectedDate: "2026-11-24" },
+      { input: "Day after tomorrow", expectedDate: "2026-11-25" },
+      { input: "Next Monday", expectedDate: "2026-11-30" },
+      { input: "This Friday", expectedDate: "2026-11-27" },
+      { input: "On 29 November at 2 PM", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "On November 29 at 2 PM", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "Tomorrow at 2 PM", expectedDate: "2026-11-24", expectedTime: "14:00" },
+      { input: "Next Sunday at 2 PM", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "on 29 november on 2 pm", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "on 29 november at 2 pm", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "29 november, 2 in the afternoon", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "29th nov, 2 PM", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "29th of november at 2 pm", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      { input: "29th nov 2026 at 2 pm", expectedDate: "2026-11-29", expectedTime: "14:00" },
+      // Future year roll-over: Jan 15 without year resolves to 2027
+      { input: "15 January at 10 AM", expectedDate: "2027-01-15", expectedTime: "10:00" },
+    ];
+
+    for (const c of cases) {
+      const parsed = CalendarParser.parseCommand(c.input, baseDate);
+      assert.strictEqual(
+        parsed.date,
+        c.expectedDate,
+        `Date mismatch for "${c.input}": expected ${c.expectedDate}, got ${parsed.date}`
+      );
+      if (c.expectedTime) {
+        assert.strictEqual(
+          parsed.time,
+          c.expectedTime,
+          `Time mismatch for "${c.input}": expected ${c.expectedTime}, got ${parsed.time}`
+        );
+      }
+    }
+  });
+
+  await it("Routes 'schedule a meeting with manisha on 28 november 2026 at 2 pm for 1 hour' end-to-end to CALENDAR_CREATE_EVENT", () => {
+    const cmd = "schedule a meeting with manisha on 28 november 2026 at 2 pm for 1 hour";
+    const routed = routeCommand(cmd);
+
+    assert.strictEqual(routed.intent, "CALENDAR_CREATE_EVENT");
+    assert.ok(routed.arguments?.parsed);
+    const p = routed.arguments.parsed;
+    assert.strictEqual(p.summary, "Meeting with Manisha");
+    assert.deepStrictEqual(p.attendees, ["Manisha"]);
+    assert.strictEqual(p.time, "14:00");
+    assert.strictEqual(p.date, "2026-11-28");
+    assert.strictEqual(p.missingFields, undefined); // No missing fields
+  });
+
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group R: Event Search, Disambiguation & Follow-Up Context ---");
+  // --------------------------------------------------------------------------
+
+  await it("Accurately ranks exact title matches first and strictly filters out unrelated events", async () => {
+    const mockOAuthClient = {
+      credentials: { access_token: "mock-token" },
+      setCredentials: () => {},
+    };
+    GoogleOAuthManager.setMockClient(mockOAuthClient);
+
+    const originalCalendar = (google as any).calendar;
+    (google as any).calendar = () => ({
+      calendars: { get: async () => ({ data: { timeZone: "Asia/Calcutta" } }) },
+      events: {
+        list: async () => ({
+          data: {
+            items: [
+              {
+                id: "evt_safdar",
+                summary: "Meeting with Safdar",
+                start: { dateTime: "2026-11-29T16:00:00Z" },
+                end: { dateTime: "2026-11-29T17:00:00Z" },
+              },
+              {
+                id: "evt_meeting",
+                summary: "Meeting",
+                start: { dateTime: "2026-11-30T10:00:00Z" },
+                end: { dateTime: "2026-11-30T11:00:00Z" },
+              },
+              {
+                id: "evt_project_disc",
+                summary: "Project Discussion",
+                start: { dateTime: "2026-11-26T14:00:00Z" },
+                end: { dateTime: "2026-11-26T15:00:00Z" },
+              },
+            ],
+          },
+        }),
+      },
+    });
+
+    const searchRes = await GoogleCalendarClient.findEvents({ query: "Project Discussion" });
+    assert.strictEqual(searchRes.success, true);
+    assert.strictEqual(searchRes.events.length, 1);
+    assert.strictEqual(searchRes.events[0].id, "evt_project_disc");
+    assert.strictEqual(searchRes.events[0].summary, "Project Discussion");
+
+    (google as any).calendar = originalCalendar;
+    GoogleOAuthManager.setMockClient(null);
+  });
+
+  await it("Returns no matching events and clean message when only unrelated events exist", async () => {
+    const mockOAuthClient = {
+      credentials: { access_token: "mock-token" },
+      setCredentials: () => {},
+    };
+    GoogleOAuthManager.setMockClient(mockOAuthClient);
+
+    const originalCalendar = (google as any).calendar;
+    (google as any).calendar = () => ({
+      calendars: { get: async () => ({ data: { timeZone: "Asia/Calcutta" } }) },
+      events: {
+        list: async () => ({
+          data: {
+            items: [
+              {
+                id: "evt_safdar",
+                summary: "Meeting with Safdar",
+                start: { dateTime: "2026-11-29T16:00:00Z" },
+                end: { dateTime: "2026-11-29T17:00:00Z" },
+              },
+              {
+                id: "evt_meeting",
+                summary: "Meeting",
+                start: { dateTime: "2026-11-30T10:00:00Z" },
+                end: { dateTime: "2026-11-30T11:00:00Z" },
+              },
+            ],
+          },
+        }),
+      },
+    });
+
+    const searchRes = await GoogleCalendarClient.findEvents({ query: "Project Discussion" });
+    assert.strictEqual(searchRes.success, true);
+    assert.strictEqual(searchRes.events.length, 0);
+
+    const cmd = "Delete my Project Discussion meeting.";
+    const routed = routeCommand(cmd);
+    assert.strictEqual(routed.intent, "CALENDAR_DELETE_EVENT");
+    assert.strictEqual(routed.arguments.parsed.targetQuery, "Project Discussion");
+
+    const wfRes = await executeCalendarWorkflow(routed, { onProgress: () => {} });
+    assert.strictEqual(wfRes.success, false);
+    assert.strictEqual(wfRes.message, "I couldn't find an event named Project Discussion.");
+
+    (google as any).calendar = originalCalendar;
+    GoogleOAuthManager.setMockClient(null);
+  });
+
+  await it("Stores pending disambiguation with 5-minute TTL when multiple genuine matches exist", async () => {
+    const mockOAuthClient = {
+      credentials: { access_token: "mock-token" },
+      setCredentials: () => {},
+    };
+    GoogleOAuthManager.setMockClient(mockOAuthClient);
+
+    const originalCalendar = (google as any).calendar;
+    (google as any).calendar = () => ({
+      calendars: { get: async () => ({ data: { timeZone: "Asia/Calcutta" } }) },
+      events: {
+        list: async () => ({
+          data: {
+            items: [
+              {
+                id: "evt_disc_1",
+                summary: "Project Discussion",
+                start: { dateTime: "2026-11-26T14:00:00Z" },
+                end: { dateTime: "2026-11-26T15:00:00Z" },
+              },
+              {
+                id: "evt_disc_2",
+                summary: "Project Discussion",
+                start: { dateTime: "2026-11-27T16:00:00Z" },
+                end: { dateTime: "2026-11-27T17:00:00Z" },
+              },
+            ],
+          },
+        }),
+      },
+    });
+
+    const cmd = "Delete my Project Discussion meeting.";
+    const routed = routeCommand(cmd);
+    const wfRes = await executeCalendarWorkflow(routed, { onProgress: () => {} });
+
+    assert.strictEqual(wfRes.success, true);
+    assert.ok(wfRes.message.includes("I found multiple matching events:"));
+    assert.ok(wfRes.message.includes("1. Project Discussion"));
+    assert.ok(wfRes.message.includes("2. Project Discussion"));
+    assert.ok(wfRes.message.includes("Please specify which one you'd like to cancel."));
+
+    const disambig = ComputerStateManager.getPendingDisambiguation();
+    assert.ok(disambig !== null);
+    assert.strictEqual(disambig.action, "delete");
+    assert.strictEqual(disambig.candidates.length, 2);
+    assert.strictEqual(disambig.candidates[0].id, "evt_disc_1");
+    assert.strictEqual(disambig.candidates[1].id, "evt_disc_2");
+    assert.ok(disambig.expiresAt > Date.now() + 4 * 60 * 1000);
+
+    (google as any).calendar = originalCalendar;
+    GoogleOAuthManager.setMockClient(null);
+  });
+
+  await it("Routes digits, English words, and Hinglish ordinals to CALENDAR_DISAMBIGUATION_SELECT", () => {
+    // Disambiguation must be active
+    assert.ok(ComputerStateManager.getPendingDisambiguation() !== null);
+
+    // Direct digits
+    assert.strictEqual(routeCommand("1").intent, "CALENDAR_DISAMBIGUATION_SELECT");
+    assert.strictEqual(routeCommand("1").arguments.selectedIndex, 0);
+    assert.strictEqual(routeCommand("2").intent, "CALENDAR_DISAMBIGUATION_SELECT");
+    assert.strictEqual(routeCommand("2").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("Number 2").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("Option 1").arguments.selectedIndex, 0);
+    assert.strictEqual(routeCommand("#2").arguments.selectedIndex, 1);
+
+    // English ordinals
+    assert.strictEqual(routeCommand("Select the second one").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("The second meeting").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("The first one").arguments.selectedIndex, 0);
+    assert.strictEqual(routeCommand("Number two").arguments.selectedIndex, 1);
+
+    // Hinglish ordinals
+    assert.strictEqual(routeCommand("Pehla wala").arguments.selectedIndex, 0);
+    assert.strictEqual(routeCommand("Dusra wala").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("Doosra wala").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("Number do").arguments.selectedIndex, 1);
+    assert.strictEqual(routeCommand("Do number").arguments.selectedIndex, 1);
+  });
+
+  await it("Rejects out-of-range selection while preserving disambiguation context", async () => {
+    assert.ok(ComputerStateManager.getPendingDisambiguation() !== null);
+
+    const routedInvalid = {
+      rawCommand: "5",
+      normalizedCommand: "5",
+      intent: "CALENDAR_DISAMBIGUATION_SELECT" as const,
+      matchedRule: "RULE_CALENDAR_DISAMBIGUATION_SELECT",
+      arguments: { selectedIndex: 4, selectedNumber: 5 },
+    };
+
+    const res = await executeCalendarWorkflow(routedInvalid, { onProgress: () => {} });
+    assert.strictEqual(res.success, false);
+    assert.strictEqual(res.message, "Please select a valid option between 1 and 2.");
+
+    // Disambiguation must still remain active
+    assert.ok(ComputerStateManager.getPendingDisambiguation() !== null);
+  });
+
+  await it("Separates selection from confirmation: selecting option 2 prepares confirmation without mutating calendar", async () => {
+    let deleteCalled = false;
+    const originalCalendar = (google as any).calendar;
+    (google as any).calendar = () => ({
+      events: {
+        delete: async () => {
+          deleteCalled = true;
+          return { data: {} };
+        },
+      },
+    });
+
+    const routedSelect = {
+      rawCommand: "2",
+      normalizedCommand: "2",
+      intent: "CALENDAR_DISAMBIGUATION_SELECT" as const,
+      matchedRule: "RULE_CALENDAR_DISAMBIGUATION_SELECT",
+      arguments: { selectedIndex: 1, selectedNumber: 2 },
+    };
+
+    const res = await executeCalendarWorkflow(routedSelect, { onProgress: () => {} });
+    assert.strictEqual(res.success, true);
+    assert.ok(res.data?.requiresConfirmation);
+    assert.ok(res.message.includes("Proposed Action: Delete Calendar Event"));
+    assert.ok(res.message.includes("Are you sure you want to remove this event from Google Calendar?"));
+
+    // Crucial check: Calendar API must NOT have been called
+    assert.strictEqual(deleteCalled, false);
+    // Disambiguation is now cleared
+    assert.strictEqual(ComputerStateManager.getPendingDisambiguation(), null);
+    // Confirmation gate is active for candidate 2 ("evt_disc_2")
+    const pendingConf = ComputerStateManager.getPendingConfirmation();
+    assert.ok(pendingConf !== null);
+    assert.strictEqual(pendingConf.tool, "calendar_delete_event");
+    assert.strictEqual(pendingConf.args.eventId, "evt_disc_2");
+
+    (google as any).calendar = originalCalendar;
+  });
+
+  await it("Aborts safely when user responds 'no' or 'cancel' during confirmation", () => {
+    assert.ok(ComputerStateManager.getPendingConfirmation() !== null);
+
+    const cancelRouted = routeCommand("no");
+    assert.strictEqual(cancelRouted.intent, "CANCEL_ACTION");
+
+    const cancelRes = ConfirmationManager.cancelPending();
+    assert.strictEqual(cancelRes.success, true);
+    assert.strictEqual(cancelRes.message, "Calendar action cancelled. No changes were made to your Google Calendar.");
+    assert.strictEqual(ComputerStateManager.getPendingConfirmation(), null);
+  });
+
+  await it("Aborts safely when user responds 'cancel' during active disambiguation", () => {
+    // Setup disambiguation
+    ComputerStateManager.setPendingDisambiguation({
+      originalCommand: "Delete my Project Discussion meeting.",
+      action: "delete",
+      searchQuery: "Project Discussion",
+      candidates: [
+        { id: "evt_1", summary: "Project Discussion", formattedDate: "Nov 26", formattedTime: "2:00 PM" },
+        { id: "evt_2", summary: "Project Discussion", formattedDate: "Nov 27", formattedTime: "4:00 PM" },
+      ],
+      timestamp: new Date().toISOString(),
+      expiresAt: Date.now() + 300000,
+    });
+
+    assert.ok(ComputerStateManager.getPendingDisambiguation() !== null);
+    const cancelRouted = routeCommand("cancel");
+    assert.strictEqual(cancelRouted.intent, "CANCEL_ACTION");
+
+    const cancelRes = ConfirmationManager.cancelPending();
+    assert.strictEqual(cancelRes.success, true);
+    assert.strictEqual(cancelRes.message, "Calendar action cancelled. No changes were made to your Google Calendar.");
+    assert.strictEqual(ComputerStateManager.getPendingDisambiguation(), null);
+  });
+
+  await it("Standalone numbers without pending disambiguation do NOT route to calendar actions", () => {
+    ComputerStateManager.clearPendingDisambiguation();
+    ComputerStateManager.clearPendingConfirmation();
+
+    const routed2 = routeCommand("2");
+    assert.notStrictEqual(routed2.intent, "CALENDAR_DISAMBIGUATION_SELECT");
+
+    const routedSecond = routeCommand("the second one");
+    assert.notStrictEqual(routedSecond.intent, "CALENDAR_DISAMBIGUATION_SELECT");
+  });
+
+  await it("Expired disambiguation context (> 5m TTL) is invalidated and ignored", () => {
+    // Set expired disambiguation
+    ComputerStateManager.setPendingDisambiguation({
+      originalCommand: "Delete my Project Discussion meeting.",
+      action: "delete",
+      searchQuery: "Project Discussion",
+      candidates: [
+        { id: "evt_1", summary: "Project Discussion", formattedDate: "Nov 26", formattedTime: "2:00 PM" },
+      ],
+      timestamp: new Date(Date.now() - 360000).toISOString(),
+      expiresAt: Date.now() - 60000, // 1 minute in the past
+    });
+
+    assert.strictEqual(ComputerStateManager.isDisambiguationExpired(), true);
+    assert.strictEqual(ComputerStateManager.getPendingDisambiguation(), null);
+
+    const routed = routeCommand("1");
+    assert.notStrictEqual(routed.intent, "CALENDAR_DISAMBIGUATION_SELECT");
+  });
+
+  await it("Supports unified disambiguation for event updating", async () => {
+    ComputerStateManager.clearPendingDisambiguation();
+    ComputerStateManager.clearPendingConfirmation();
+
+    const mockOAuthClient = {
+      credentials: { access_token: "mock-token" },
+      setCredentials: () => {},
+    };
+    GoogleOAuthManager.setMockClient(mockOAuthClient);
+
+    const originalCalendar = (google as any).calendar;
+    (google as any).calendar = () => ({
+      calendars: { get: async () => ({ data: { timeZone: "Asia/Calcutta" } }) },
+      events: {
+        list: async () => ({
+          data: {
+            items: [
+              {
+                id: "evt_rev_1",
+                summary: "Project Review",
+                start: { dateTime: "2026-11-26T14:00:00Z" },
+                end: { dateTime: "2026-11-26T15:00:00Z" },
+              },
+              {
+                id: "evt_rev_2",
+                summary: "Project Review",
+                start: { dateTime: "2026-11-27T16:00:00Z" },
+                end: { dateTime: "2026-11-27T17:00:00Z" },
+              },
+            ],
+          },
+        }),
+      },
+    });
+
+    const cmd = "Move my Project Review meeting to 5 PM";
+    const routed = routeCommand(cmd);
+    assert.strictEqual(routed.intent, "CALENDAR_UPDATE_EVENT");
+
+    const wfRes = await executeCalendarWorkflow(routed, { onProgress: () => {} });
+    assert.strictEqual(wfRes.success, true);
+    assert.ok(wfRes.message.includes("I found multiple matching events on your calendar:"));
+    assert.ok(wfRes.message.includes("Please specify which one you'd like to update."));
+
+    const disambig = ComputerStateManager.getPendingDisambiguation();
+    assert.ok(disambig !== null);
+    assert.strictEqual(disambig.action, "update");
+
+    // Select candidate 2
+    const selectRouted = routeCommand("Dusra wala");
+    assert.strictEqual(selectRouted.intent, "CALENDAR_DISAMBIGUATION_SELECT");
+    assert.strictEqual(selectRouted.arguments.selectedIndex, 1);
+
+    const selectRes = await executeCalendarWorkflow(selectRouted, { onProgress: () => {} });
+    assert.strictEqual(selectRes.success, true);
+    assert.ok(selectRes.message.includes("Proposed Action: Update Calendar Event"));
+    assert.ok(selectRes.message.includes("New Time: 17:00"));
+
+    const pendingConf = ComputerStateManager.getPendingConfirmation();
+    assert.ok(pendingConf !== null);
+    assert.strictEqual(pendingConf.tool, "calendar_update_event");
+    assert.strictEqual(pendingConf.args.eventId, "evt_rev_2");
+
+    // Clean up confirmation
+    ConfirmationManager.cancelPending();
+    (google as any).calendar = originalCalendar;
+    GoogleOAuthManager.setMockClient(null);
+  });
+
   // Clean up
   db.prepare("DELETE FROM calendar_tokens WHERE id = 1").run();
   KeyManager.setMockKey(null);
+  globalThis.fetch = originalFetch;
 
   console.log("\n=================================================");
   console.log(`📊 Test Results: ${passedTests} passed, ${failedTests} failed`);

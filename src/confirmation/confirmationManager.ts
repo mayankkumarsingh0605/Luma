@@ -118,7 +118,9 @@ export class ConfirmationManager {
    */
   static cancelPending(): WorkflowResult {
     const pending = ComputerStateManager.getPendingConfirmation();
+    const pendingDisambig = ComputerStateManager.getPendingDisambiguation();
     ComputerStateManager.clearPendingConfirmation();
+    ComputerStateManager.clearPendingDisambiguation();
 
     let message = "Action cancelled.";
     if (pending) {
@@ -129,6 +131,8 @@ export class ConfirmationManager {
       } else {
         message = `Action cancelled. "${pending.target}" was not deleted.`;
       }
+    } else if (pendingDisambig) {
+      message = "Calendar action cancelled. No changes were made to your Google Calendar.";
     }
 
     return {

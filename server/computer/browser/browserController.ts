@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import type { Page } from "playwright-core";
 import { BrowserSession, type TabInfo } from "./browserSession.js";
+import { BrowserWindowManager, type BrowserActivationResult } from "./browserWindowManager.js";
 import { ModuleRegistry } from "./modules/moduleRegistry.js";
 import { YouTubeModule } from "./modules/youtubeModule.js";
 import type { ProductSearchResult, ExtractedPriceResult } from "./modules/types.js";
@@ -8,7 +9,7 @@ import { PageObserver, type PageObservationSummary } from "./pageObserver.js";
 import { FormManager, type FormInspectionResult, type FormFillResult } from "./formManager.js";
 import { DownloadManager, type DownloadResult } from "./downloadManager.js";
 
-export type { ProductSearchResult, ExtractedPriceResult, TabInfo, PageObservationSummary, FormInspectionResult, FormFillResult, DownloadResult };
+export type { ProductSearchResult, ExtractedPriceResult, TabInfo, PageObservationSummary, FormInspectionResult, FormFillResult, DownloadResult, BrowserActivationResult };
 
 export class BrowserController {
   /**
@@ -54,11 +55,18 @@ export class BrowserController {
     url: string;
     title: string;
     isNewSession: boolean;
+    isForeground?: boolean;
+    hwnd?: number;
     error?: string;
   }> {
     try {
-      const page = await BrowserSession.getActivePage();
-      await BrowserSession.focusBrowser();
+      const isAlreadyActive = BrowserSession.isManagedSessionActive();
+      const page = await BrowserSession.getActivePage({ targetUrl: url });
+      const pageTitle = await page.title().catch(() => "");
+      const focusRes = await BrowserSession.focusBrowser({
+        targetUrl: url || page.url(),
+        pageTitle,
+      }).catch(() => null);
 
       const currentUrl = page.url();
       if (url && (currentUrl === "about:blank" || currentUrl === "" || !currentUrl.startsWith("http"))) {
@@ -72,7 +80,9 @@ export class BrowserController {
         success: true,
         url: activeUrl,
         title: activeTitle,
-        isNewSession: false,
+        isNewSession: !isAlreadyActive,
+        isForeground: focusRes?.isForeground ?? true,
+        hwnd: focusRes?.hwnd,
       };
     } catch (err: any) {
       return {
@@ -83,6 +93,17 @@ export class BrowserController {
         error: `Browser connection failed: ${err?.message || "Unknown error"}`,
       };
     }
+  }
+
+  /**
+   * Dedicated foreground activation: ensures the browser window is restored,
+   * brought to foreground, and verified with honest status reporting.
+   */
+  static async focusWindow(options?: {
+    url?: string;
+    targetSite?: string;
+  }): Promise<BrowserActivationResult> {
+    return await BrowserWindowManager.ensureBrowserVisible(options);
   }
 
   /**

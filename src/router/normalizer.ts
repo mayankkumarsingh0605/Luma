@@ -105,6 +105,17 @@ export function splitCompoundCommand(rawText: string): string[] {
     return [normalizedForCheck];
   }
 
+  // D. Calendar event creation with Google Meet or options:
+  // e.g. "Create an online meeting called Team Sync tomorrow at 3 PM and generate a Google Meet link."
+  if (
+    /\b(?:schedule|create|add|book)\b.+\b(?:meeting|event|call|sync|appointment)\b.+\band\s+(?:generate|create|add|include)\s+(?:a\s+)?(?:google\s+)?meet\s+link/i.test(
+      normalizedForCheck
+    ) ||
+    /\band\s+(?:generate|create|add|include)\s+(?:a\s+)?(?:google\s+)?meet\s+link\b/i.test(normalizedForCheck)
+  ) {
+    return [normalizedForCheck];
+  }
+
   // Split on clause boundaries:
   // e.g. ", and ", ", then ", ", ", " and ", " then ", " aur ", " phir ", " uske baad "
   // Do not split inside digits (e.g. 10,000)

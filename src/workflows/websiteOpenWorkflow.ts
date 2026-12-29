@@ -15,8 +15,11 @@ export async function executeWebsiteOpenWorkflow(
   context.onProgress(`Opening ${displayName}...`, "in-progress");
 
   try {
-    // 1. Connect to or focus the controlled Chrome session
-    await BrowserAgent.open_browser();
+    // 1. Connect to or focus the controlled Chrome session with verified foreground activation
+    await BrowserAgent.open_browser(url, {
+      targetSite: displayName,
+      onProgress: (msg) => context.onProgress(msg, "in-progress"),
+    });
 
     // 2. Real in-browser tab navigation with verification
     const navRes = await BrowserAgent.navigate_to_url(url);

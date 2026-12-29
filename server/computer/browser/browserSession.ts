@@ -2,7 +2,7 @@ import path from "path";
 import fs from "fs";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { AppRegistry } from "../apps/appRegistry.js";
-import { WindowsBridge } from "../native/windowsBridge.js";
+import { BrowserWindowManager, type BrowserActivationResult } from "./browserWindowManager.js";
 
 export interface TabInfo {
   index: number;
@@ -15,9 +15,37 @@ export class BrowserSession {
   private static context: BrowserContext | null = null;
   private static activePage: Page | null = null;
   private static isConnecting = false;
+  private static managedHwnd: number | null = null;
 
   private static readonly CDP_PORT = 9222;
   private static readonly PROFILE_DIR = path.resolve(process.cwd(), ".chrome_profile");
+
+  /**
+   * Retrieves the cached top-level window HWND for the LUMA-managed Chrome session.
+   */
+  static getManagedHwnd(): number | null {
+    return this.managedHwnd;
+  }
+
+  /**
+   * Sets or clears the cached top-level window HWND for the LUMA-managed Chrome session.
+   */
+  static setManagedHwnd(hwnd: number | null): void {
+    this.managedHwnd = hwnd;
+  }
+
+  /**
+   * Checks whether LUMA currently has an active, healthy managed Chrome session.
+   */
+  static isManagedSessionActive(): boolean {
+    if (!this.context) return false;
+    try {
+      const pages = this.context.pages();
+      return pages.some((p) => !p.isClosed());
+    } catch {
+      return false;
+    }
+  }
 
   /**
    * Resolves the real system Google Chrome executable path.
@@ -102,12 +130,34 @@ export class BrowserSession {
 
   /**
    * Connects to an existing controlled Chrome session or visibly launches a persistent context.
-   * Reuses the existing session and active tab whenever available.
+   * Reuses the existing session and active tab whenever available (Strict Priority 1 -> 2 -> 3).
    */
   static async getSession(): Promise<{ context: BrowserContext; page: Page }> {
-    // If active page and context exist and are healthy, reuse immediately
-    if (this.context && this.activePage && !this.activePage.isClosed()) {
-      return { context: this.context, page: this.activePage };
+    // Priority 1 — Existing LUMA-managed Chrome session:
+    // If context exists and is healthy, reuse it directly without spawning any new browser or window!
+    if (this.context) {
+      try {
+        const pages = this.context.pages().filter((p) => !p.isClosed() && !this.isProtectedUrl(p.url()));
+        if (pages.length > 0) {
+          if (!this.activePage || this.activePage.isClosed() || this.isProtectedUrl(this.activePage.url())) {
+            this.activePage = pages[0];
+          }
+          if (this.managedHwnd) {
+            await BrowserWindowManager.activateBrowserWindow({ hwnd: this.managedHwnd }).catch(() => {});
+          }
+          return { context: this.context, page: this.activePage };
+        } else {
+          // Context is healthy, but all non-protected tabs were closed: open one page in the SAME context
+          this.activePage = await this.context.newPage();
+          if (this.managedHwnd) {
+            await BrowserWindowManager.activateBrowserWindow({ hwnd: this.managedHwnd }).catch(() => {});
+          }
+          return { context: this.context, page: this.activePage };
+        }
+      } catch {
+        // Managed context was disconnected or terminated externally: clean reset
+        this.reset();
+      }
     }
 
     // Prevent concurrent connection attempts
@@ -119,7 +169,7 @@ export class BrowserSession {
     this.isConnecting = true;
 
     try {
-      // 1. Check if Chrome with CDP port 9222 is already listening
+      // Priority 2 — Check if Chrome with CDP port 9222 is already listening
       const cdpActive = await this.isCdpListening();
 
       if (cdpActive) {
@@ -131,8 +181,12 @@ export class BrowserSession {
           const automationPages = pages.filter((p) => !p.isClosed() && !this.isProtectedUrl(p.url()));
           this.activePage = automationPages.length > 0 ? automationPages[0] : await this.context.newPage();
 
-          // Bring window to foreground
-          await WindowsBridge.focusWindow("Google Chrome").catch(() => {});
+          // Bring window to foreground with verification and cache HWND
+          const actRes = await BrowserWindowManager.activateBrowserWindow().catch(() => null);
+          if (actRes?.hwnd) {
+            this.managedHwnd = actRes.hwnd;
+            BrowserWindowManager.setManagedHwnd(actRes.hwnd);
+          }
 
           return { context: this.context, page: this.activePage };
         } catch {
@@ -140,7 +194,7 @@ export class BrowserSession {
         }
       }
 
-      // 2. Launch visible persistent context with dedicated LUMA profile
+      // Priority 3 — Launch only when necessary (create dedicated LUMA-managed persistent context)
       const executablePath = await this.getChromeExecutablePath();
 
       // Ensure profile directory exists
@@ -176,8 +230,12 @@ export class BrowserSession {
         }
       });
 
-      // Bring Chrome to foreground
-      await WindowsBridge.focusWindow("Google Chrome").catch(() => {});
+      // Bring Chrome to foreground with verification and cache HWND
+      const actRes = await BrowserWindowManager.activateBrowserWindow().catch(() => null);
+      if (actRes?.hwnd) {
+        this.managedHwnd = actRes.hwnd;
+        BrowserWindowManager.setManagedHwnd(actRes.hwnd);
+      }
 
       return { context: this.context, page: this.activePage };
     } finally {
@@ -231,10 +289,23 @@ export class BrowserSession {
   }
 
   /**
-   * Brings the controlled Chrome window into focus.
+   * Brings the controlled Chrome window into focus with verification and restore.
    */
-  static async focusBrowser(): Promise<void> {
-    await WindowsBridge.focusWindow("Google Chrome").catch(() => {});
+  static async focusBrowser(options?: {
+    targetUrl?: string;
+    pageTitle?: string;
+  }): Promise<BrowserActivationResult> {
+    if (this.managedHwnd) {
+      const directRes = await BrowserWindowManager.activateBrowserWindow({
+        hwnd: this.managedHwnd,
+        targetUrl: options?.targetUrl,
+        pageTitle: options?.pageTitle,
+      }).catch(() => null);
+      if (directRes && directRes.success) {
+        return directRes;
+      }
+    }
+    return await BrowserWindowManager.activateBrowserWindow(options);
   }
 
   /**
@@ -452,6 +523,8 @@ export class BrowserSession {
   static reset(): void {
     this.context = null;
     this.activePage = null;
+    this.managedHwnd = null;
     this.isConnecting = false;
+    BrowserWindowManager.setManagedHwnd(null);
   }
 }
